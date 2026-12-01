@@ -387,19 +387,19 @@ PRODUCTS = [
     # TECHNOLOGIE — Universel
     p("carplay-screen-12", "Écran CarPlay & Android Auto 12\" Sans Fil", "Montage Premium Universel",
       "Écran tactile QLED 12\" avec CarPlay sans fil, Android Auto, support caméra de recul AHD et mode écran partagé.",
-      490.0, "Écrans CarPlay", "technology", IMG["carplay"], ["bmw", "mercedes-benz", "audi", "volkswagen", "toyota", "porsche"], ["Best Seller"], featured=True),
+      489.0, "Écrans CarPlay", "technology", IMG["carplay"], ["bmw", "mercedes-benz", "audi", "volkswagen", "toyota", "porsche"], ["Best Seller"], featured=True),
 
     p("carplay-screen-10", "Écran Tactile CarPlay 10\" Sans Fil", "Montage Premium Universel",
       "Écran CarPlay IPS HD 10\" sans fil avec entrée dashcam intégrée et entrée caméra de recul. Plug-and-play.",
-      350.0, "Écrans CarPlay", "technology", IMG["carplay"], ["bmw", "mercedes-benz", "audi", "volkswagen", "toyota", "porsche"], ["Nouveau"]),
+      349.0, "Écrans CarPlay", "technology", IMG["carplay"], ["bmw", "mercedes-benz", "audi", "volkswagen", "toyota", "porsche"], ["Nouveau"]),
 
     p("dashcam-4k-pro", "DashCam 4K Pro Double Objectif", "Montage Premium Universel",
       "Dashcam 4K avant + 1080p arrière avec vision nocturne, GPS, mode surveillance stationnement et support 256 Go.",
-      280.0, "Dashcams", "technology", IMG["dashcam"], ["bmw", "mercedes-benz", "audi", "porsche", "volkswagen", "toyota"], ["Nouveau"], featured=True),
+      279.0, "Dashcams", "technology", IMG["dashcam"], ["bmw", "mercedes-benz", "audi", "porsche", "volkswagen", "toyota"], ["Nouveau"], featured=True),
 
     p("reverse-cam-hd", "Kit Caméra de Recul AHD", "Montage Premium Universel",
       "Caméra de recul AHD 1080p avec lignes directrices dynamiques et indice IP68. Plug-and-play pour la plupart des écrans CarPlay.",
-      120.0, "Caméras de recul", "technology", IMG["reverse"], ["bmw", "mercedes-benz", "audi", "porsche", "volkswagen", "toyota"], ["Best Seller"]),
+      119.0, "Caméras de recul", "technology", IMG["reverse"], ["bmw", "mercedes-benz", "audi", "porsche", "volkswagen", "toyota"], ["Best Seller"]),
 
     p("tire-inflator-pro", "Gonfleur de Pneus Intelligent Pro", "Montage Premium Universel",
       "Gonfleur de pneus sans fil avec arrêt automatique, jauge de pression numérique et écran OLED. 150 PSI max.",

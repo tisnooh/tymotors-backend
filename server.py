@@ -729,7 +729,8 @@ async def update_product(slug: str, payload: ProductUpdateInput, admin: dict[str
     if not current: raise HTTPException(status_code=404, detail="Product not found")
     merged = {**product_input_data(current, ProductInput), **payload.model_dump(exclude_unset=True, exclude={"expected_updated_at"})}
     try:
-        return await catalog.write_product_atomic(ProductInput.model_validate(merged), actor=admin["id"],
+        validated = ProductInput.model_validate(merged, context={"preserve_existing_price": "price" not in payload.model_fields_set})
+        return await catalog.write_product_atomic(validated, actor=admin["id"],
             product_id=current["id"], expected_updated_at=payload.expected_updated_at)
     except ValidationError as error: raise HTTPException(status_code=422, detail=error.errors(include_context=False))
     except ValueError as error: raise HTTPException(status_code=422, detail=str(error))

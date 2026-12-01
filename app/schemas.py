@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationInfo, field_validator, model_validator
+
+
+def _standard_sale_price(value: float) -> float:
+    if not value.is_integer() or int(value) % 10 != 9:
+        raise ValueError("Le prix de vente doit être un montant entier en euros se terminant par 9 (ex. 299 €).")
+    return value
 
 
 class ProductCompatibility(BaseModel):
@@ -104,6 +110,14 @@ class ProductInput(BaseModel):
     is_verified: bool = False
     admin: SupplierData = Field(default_factory=SupplierData)
 
+    @field_validator("price")
+    @classmethod
+    def standard_sale_price(cls, value: float, info: ValidationInfo):
+        # A partial edit must not reprice a legacy record implicitly.
+        if (info.context or {}).get("preserve_existing_price"):
+            return value
+        return _standard_sale_price(value)
+
     @model_validator(mode="after")
     def active_is_complete(self):
         from urllib.parse import urlparse
@@ -165,6 +179,11 @@ class ProductUpdateInput(BaseModel):
     status: Literal["draft", "active", "archived"] | None = None
     is_verified: bool | None = None
     admin: SupplierData | None = None
+
+    @field_validator("price")
+    @classmethod
+    def standard_sale_price(cls, value: float | None):
+        return None if value is None else _standard_sale_price(value)
 
 
 class CartItemInput(BaseModel):

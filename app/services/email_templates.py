@@ -94,7 +94,13 @@ def newsletter_confirmation(confirm_url: str) -> EmailContent:
 
 
 def _money(cents: int, currency: str) -> str:
-    return f"{cents / 100:,.2f} {currency}".replace(",", " ").replace(".", ",")
+    sign = "-" if cents < 0 else ""
+    euros, remainder = divmod(abs(cents), 100)
+    amount = f"{euros:,}".replace(",", "\u202f")
+    if remainder:
+        amount += f",{remainder:02d}"
+    symbol = "€" if currency.upper() == "EUR" else currency.upper()
+    return f"{sign}{amount}\u00a0{symbol}"
 
 
 def _order_summary(order: dict[str, Any], items: list[dict[str, Any]]) -> tuple[str, str]:

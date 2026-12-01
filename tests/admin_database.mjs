@@ -337,6 +337,20 @@ const nextDiag=(await one('select create_admin_zero_diagnostic_order($1) data',[
 assert.notEqual(nextDiag.order_id,diag.order_id);checks++;
 const diagPerms=(await db.query("select rolname,has_function_privilege(rolname,'public.create_admin_zero_diagnostic_order(uuid)','EXECUTE') allowed from pg_roles where rolname in ('anon','authenticated','service_role')")).rows;
 assert.equal(diagPerms.every(r=>r.allowed===(r.rolname==='service_role')),true);checks++;
+// Whole-euro standard prices do not round coupons, shipping, taxes or totals.
+for (const [code,type,value,quantity,tax,expectedTotal] of [
+  ['PREMIUMFIXED','fixed',1395,2,0,55200],
+  ['PREMIUMPERCENT','percent',5,1,1234,28534],
+]) {
+  await one("select admin_save_record($1,'promotion',null,$2) as data",[admin,
+    {code,active:true,discount_type:type,value,minimum_amount_cents:0,product_ids:[product],category_ids:[]}]);
+  const subtotal=27900*quantity;
+  const precise=await one("insert into orders(order_number,subtotal_cents,shipping_amount_cents,tax_amount_cents,total_cents,currency) values(gen_random_uuid()::text,$1,795,$2,$1+795+$2,'EUR') returning id",[subtotal,tax]);
+  await db.query("insert into order_items(order_id,product_id,product_name,product_slug,sku,quantity,unit_amount_cents,compatibility_result) values($1,$2,'Premium fixture','test-product','TEST-001',$3,27900,'{\"status\":\"compatible\"}')",[precise.id,product,quantity]);
+  assert.equal((await one('select apply_order_promotion($1,$2) as data',[precise.id,code])).data.discount_cents,1395);checks++;
+  const amounts=await one('select subtotal_cents,shipping_amount_cents,tax_amount_cents,discount_amount_cents,total_cents from orders where id=$1',[precise.id]);
+  assert.deepEqual(amounts,{subtotal_cents:subtotal,shipping_amount_cents:795,tax_amount_cents:tax,discount_amount_cents:1395,total_cents:expectedTotal});checks++;
+}
 console.log(JSON.stringify({checks,engine:'PostgreSQL/PGlite',result:'passed'}));
 if (process.argv.includes('--serve')) {
   // Restore an obvious disposable product for browser journeys after RPC tests.

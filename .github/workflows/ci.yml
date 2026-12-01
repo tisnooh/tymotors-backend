@@ -24,6 +24,7 @@ jobs:
           cp tests/sql-runtime/package*.json .admin-test-runtime/
           npm ci --prefix .admin-test-runtime --ignore-scripts
       - run: node tests/admin_database.mjs
+      - run: node tests/premium_pricing_database.mjs
       - run: node tests/cj_submission_database.mjs
 
   test:
