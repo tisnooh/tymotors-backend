@@ -59,6 +59,7 @@ class Settings:
     shipping_countries: tuple[str, ...] = ("FR",)
     cj_api_key: str = ""
     cj_shop_id: str = ""
+    soyintech_paid_notifications_enabled: bool = False
 
     @property
     def stripe_test_mode(self) -> bool:
@@ -135,8 +136,13 @@ class Settings:
 def get_settings() -> Settings:
     # Legacy Render setting remains compatible; EMAIL_FROM is the canonical setting.
     sender = (os.getenv('EMAIL_FROM') or os.getenv('EMAIL_FROM_ADDRESS') or '').strip()
+    environment = os.getenv("ENVIRONMENT", "test").strip().lower()
+    stripe_mode = os.getenv("STRIPE_MODE", "test").strip().lower()
+    # Authorized rollout: live production notifies eligible supplier snapshots.
+    # An explicit false remains the operator kill switch; every other mode is off.
+    supplier_notification_default = "true" if environment == "production" and stripe_mode == "live" else "false"
     settings = Settings(
-        environment=os.getenv("ENVIRONMENT", "test").lower(),
+        environment=environment,
         supabase_url=os.getenv("SUPABASE_URL", "").rstrip("/"),
         supabase_publishable_key=os.getenv("SUPABASE_PUBLISHABLE_KEY", ""),
         supabase_service_role_key=(
@@ -169,12 +175,13 @@ def get_settings() -> Settings:
         smtp_username=os.getenv("SMTP_USERNAME", "").strip(),
         smtp_password=os.getenv("SMTP_PASSWORD", ""),
         smtp_use_tls=os.getenv("SMTP_USE_TLS", "true").lower() in {"1", "true", "yes"},
-        stripe_mode=os.getenv("STRIPE_MODE", "test").strip().lower(),
+        stripe_mode=stripe_mode,
         stripe_automatic_tax=os.getenv("STRIPE_AUTOMATIC_TAX", "false").lower() in {"1", "true", "yes"},
         test_catalog_enabled=os.getenv("TEST_CATALOG_ENABLED", "true").lower() in {"1", "true", "yes"},
         public_test_checkout_enabled=os.getenv("PUBLIC_TEST_CHECKOUT_ENABLED", "false").lower() in {"1", "true", "yes"},
         shipping_countries=tuple(_csv("SHIPPING_COUNTRIES", "FR")),
         cj_api_key=os.getenv("CJ_API_KEY", "").strip(),
         cj_shop_id=os.getenv("CJ_SHOP_ID", "").strip(),
+        soyintech_paid_notifications_enabled=os.getenv("SOYINTECH_PAID_NOTIFICATIONS_ENABLED", supplier_notification_default).strip().lower() in {"1", "true", "yes"},
     )
     return settings

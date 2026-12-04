@@ -12,6 +12,8 @@ from .cj_api import probe_cj_connections, resolve_cj_variants
 from .cj_fulfillment import prepare_cj_dossier
 from .cj_dispatch import load_draft_preview, submit_draft, refresh_draft, submission_view
 from .soyintech_direct import prepare_direct_draft
+from .services.email_service import EmailService
+from .services.soyintech_notifications import SoyintechNotifications
 from .config import get_settings
 
 
@@ -65,6 +67,11 @@ class DirectSupplierExportInput(StrictInput):
     expected_updated_at: AwareDatetime
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     confirm_manual_export: Literal[True]
+
+
+class SupplierNotificationRetryInput(StrictInput):
+    expected_log_updated_at: AwareDatetime
+    confirm_retry: Literal[True]
 
 
 class SupplierInput(StrictInput):
@@ -130,6 +137,18 @@ def product_input_data(product: dict, schema) -> dict:
 
 def create_admin_router(db, catalog, require_admin, audit, stripe_test_mode: bool = False):
     router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
+
+    @router.get("/orders/{order_id}/soyintech-notification")
+    async def soyintech_notification_status(order_id: UUID):
+        cfg = get_settings()
+        return await SoyintechNotifications(cfg, db, EmailService(cfg, db)).status(str(order_id))
+
+    @router.post("/orders/{order_id}/soyintech-notification/retry", status_code=202)
+    async def soyintech_notification_retry(order_id: UUID, payload: SupplierNotificationRetryInput, admin=Depends(require_admin)):
+        cfg = get_settings()
+        result = await SoyintechNotifications(cfg, db, EmailService(cfg, db)).retry(str(order_id), payload.expected_log_updated_at.isoformat())
+        await audit(admin, "supplier.notification.retry", str(order_id), {"delivery": result["delivery"]})
+        return result
 
     async def direct_supplier_preview(order_id: UUID):
         orders = await db.select("orders", params={"id": f"eq.{order_id}", "limit": 1,

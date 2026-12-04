@@ -37,6 +37,7 @@ from app.schemas import (
     VehicleSelection, WelcomeEmailInput, WishlistInput, WithdrawalInput, LoginInput, WithdrawalStatusInput,
 )
 from app.services.email_service import EmailService
+from app.services.soyintech_notifications import SoyintechNotifications
 from app.services.email_templates import newsletter_confirmation, order_event, password_recovery, welcome
 from app.services.email_tokens import hash_confirmation_token, new_confirmation_token, verify_token
 from app.store import CatalogStore
@@ -1162,9 +1163,22 @@ async def _complete_checkout_payment(obj: Any) -> str | None:
     customer = obj.get("customer_details") or {}
     collected = obj.get("collected_information") or {}
     shipping = obj.get("shipping_details") or collected.get("shipping_details") or {}
+    shipping_address = {key: value for key, value in _address(shipping.get("address")).items()
+                        if key in {"line1", "line2", "city", "postal_code", "state", "country"}}
+    # Keep the actual delivery recipient; the billing/card name may be different.
+    if isinstance(shipping.get("name"), str) and shipping["name"].strip():
+        shipping_address["recipient_name"] = shipping["name"].strip()[:200]
+    shipping_phone = shipping.get("phone")
+    phone_source = "shipping_details"
+    if not isinstance(shipping_phone, str) or not shipping_phone.strip():
+        shipping_phone = customer.get("phone")
+        phone_source = "customer_details"
+    if isinstance(shipping_phone, str) and shipping_phone.strip():
+        shipping_address["recipient_phone"] = shipping_phone.strip()[:40]
+        shipping_address["recipient_phone_source"] = phone_source
     completed = await db.rpc("complete_paid_order", {"p_order_id": order_id, "p_payment_intent_id": obj.get("payment_intent"),
         "p_customer_email": customer.get("email"), "p_customer_name": customer.get("name"),
-        "p_shipping_address": _address(shipping.get("address")), "p_billing_address": _address(customer.get("address"))})
+        "p_shipping_address": shipping_address, "p_billing_address": _address(customer.get("address"))})
     if completed is not True:
         raise RuntimeError("Order completion transaction was not applied")
     if customer.get("phone"):
@@ -1176,6 +1190,7 @@ async def _complete_checkout_payment(obj: Any) -> str | None:
         return order_id
     await _send_order_email("order_confirmation", order_id)
     await _send_order_email("payment_confirmed", order_id)
+    await SoyintechNotifications(settings, db, email_service).notify_paid_order(order_id)
     return order_id
 
 

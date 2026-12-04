@@ -39,6 +39,7 @@ class EmailService:
         user_id: str | None = None,
         order_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        preserve_uncertain_delivery: bool = False,
     ) -> dict[str, Any]:
         recipient = self.normalize_email(recipient)
         try:
@@ -57,7 +58,19 @@ class EmailService:
             raise
 
         log_id = rows[0]["id"]
-        return await self._deliver(log_id, recipient, content)
+        return await self._deliver(log_id, recipient, content,
+            preserve_uncertain_delivery=preserve_uncertain_delivery, metadata=metadata)
+
+    async def retry_failed(self, log_id: str, recipient: str, content: EmailContent, *,
+                           expected_updated_at: str, metadata: dict[str, Any]) -> dict[str, Any]:
+        """One atomic claim, only for a conclusively failed delivery reviewed by an admin."""
+        recipient = self.normalize_email(recipient)
+        claimed = await self.db.update("email_logs", {
+            "status": "queued", "error_message": None, "metadata": metadata,
+        }, params={"id": f"eq.{log_id}", "status": "eq.failed", "updated_at": f"eq.{expected_updated_at}"})
+        if not claimed:
+            return {"status": "not_retryable", "sent": False, "log_id": log_id}
+        return await self._deliver(log_id, recipient, content, preserve_uncertain_delivery=True, metadata=metadata)
 
     async def retry(self, log_id: str, recipient: str, content: EmailContent) -> dict[str, Any]:
         recipient = self.normalize_email(recipient)
@@ -68,7 +81,8 @@ class EmailService:
             return {"status": "not_retryable", "sent": False, "log_id": log_id}
         return await self._deliver(log_id, recipient, content)
 
-    async def _deliver(self, log_id: str, recipient: str, content: EmailContent) -> dict[str, Any]:
+    async def _deliver(self, log_id: str, recipient: str, content: EmailContent, *,
+                       preserve_uncertain_delivery: bool = False, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.settings.email_enabled:
             await self._mark_failed(log_id, "Email delivery is not configured")
             return {"status": "failed", "sent": False, "log_id": log_id}
@@ -80,6 +94,16 @@ class EmailService:
             }, params={"id": f"eq.{log_id}", "status": "eq.queued"})
             return {"status": "sent", "sent": True, "log_id": log_id}
         except Exception as error:  # Delivery must never roll back a paid order.
+            if preserve_uncertain_delivery:
+                # Timeouts, 5xx and a failed log update can follow provider acceptance.
+                # Never turn these ambiguous outcomes into an automatic resend.
+                rejected = (isinstance(error, httpx.HTTPStatusError)
+                            and error.response.status_code in {400, 401, 403, 404, 413, 422, 429})
+                reason = "Provider rejected notification" if rejected else "Delivery outcome uncertain; verify with provider before any resend"
+                await self.db.update("email_logs", {"status": "failed", "error_message": reason,
+                    "metadata": {**(metadata or {}), "delivery_uncertain": not rejected, "retryable": rejected}},
+                    params={"id": f"eq.{log_id}", "status": "eq.queued"})
+                return {"status": "failed", "sent": False, "log_id": log_id}
             await self._mark_failed(log_id, f"{type(error).__name__}: email delivery failed")
             return {"status": "failed", "sent": False, "log_id": log_id}
 
