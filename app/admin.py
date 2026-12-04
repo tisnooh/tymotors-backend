@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, Http
 from .cj_api import probe_cj_connections, resolve_cj_variants
 from .cj_fulfillment import prepare_cj_dossier
 from .cj_dispatch import load_draft_preview, submit_draft, refresh_draft, submission_view
+from .soyintech_direct import prepare_direct_draft
 from .config import get_settings
 
 
@@ -58,6 +59,12 @@ class CjDraftInput(StrictInput):
     expected_updated_at: AwareDatetime
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     confirm_create_unpaid_draft: Literal[True]
+
+
+class DirectSupplierExportInput(StrictInput):
+    expected_updated_at: AwareDatetime
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirm_manual_export: Literal[True]
 
 
 class SupplierInput(StrictInput):
@@ -123,6 +130,38 @@ def product_input_data(product: dict, schema) -> dict:
 
 def create_admin_router(db, catalog, require_admin, audit, stripe_test_mode: bool = False):
     router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
+
+    async def direct_supplier_preview(order_id: UUID):
+        orders = await db.select("orders", params={"id": f"eq.{order_id}", "limit": 1,
+            "select": "id,order_number,updated_at,status,payment_status,is_test,sales_channel,fulfillment_status,requires_compatibility_review,customer_name,customer_phone,shipping_address"})
+        if not orders:
+            raise HTTPException(404, "Commande introuvable")
+        items = await db.select("order_items", params={"order_id": f"eq.{order_id}", "order": "id.asc", "limit": 21,
+            "select": "id,product_id,product_name,sku,quantity,selected_vehicle,compatibility_result"})
+        suppliers = await db.select("supplier_orders", params={"order_id": f"eq.{order_id}", "limit": 2,
+            "select": "id,status,updated_at,alibaba_order_id,agent_order_id"})
+        supplier = suppliers[0] if len(suppliers) == 1 else None
+        supplier_items = await db.select("supplier_order_items", params={"supplier_order_id": f"eq.{supplier['id']}", "limit": 21,
+            "select": "order_item_id,supplier_order_id,product_id,sku,quantity,supplier_name,supplier_reference"}) if supplier else []
+        return prepare_direct_draft(orders[0], items, supplier, supplier_items)
+
+    @router.get("/orders/{order_id}/soyintech-direct")
+    async def soyintech_direct_preview(order_id: UUID):
+        return await direct_supplier_preview(order_id)
+
+    @router.post("/orders/{order_id}/soyintech-direct/export")
+    async def soyintech_direct_export(order_id: UUID, payload: DirectSupplierExportInput):
+        preview = await direct_supplier_preview(order_id)
+        from datetime import datetime
+        try:
+            unchanged = datetime.fromisoformat(str(preview["order_updated_at"]).replace("Z", "+00:00")) == payload.expected_updated_at
+        except ValueError:
+            unchanged = False
+        if not unchanged or preview["fingerprint"] != payload.fingerprint:
+            raise HTTPException(409, "Le dossier a changé. Rechargez le brouillon avant de l’exporter.")
+        if not preview["can_export"]:
+            raise HTTPException(409, "Le dossier contient des blocages à résoudre avant export.")
+        return {**preview, "exported": True}
 
     @router.get("/integrations/cj/status")
     async def cj_status():
