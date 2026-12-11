@@ -60,6 +60,13 @@ class Settings:
     cj_api_key: str = ""
     cj_shop_id: str = ""
     soyintech_paid_notifications_enabled: bool = False
+    soyintech_csv_exchange_enabled: bool = False
+    soyintech_csv_signing_secret: str = ""
+    soyintech_csv_inbox_enabled: bool = False
+    soyintech_imap_host: str = ""
+    soyintech_imap_username: str = ""
+    soyintech_imap_password: str = ""
+    soyintech_csv_job_secret: str = ""
 
     @property
     def stripe_test_mode(self) -> bool:
@@ -71,6 +78,19 @@ class Settings:
         return self.stripe_test_mode and self.test_catalog_enabled and self.public_test_checkout_enabled
 
     def validate(self) -> None:
+        if self.soyintech_csv_job_secret and len(self.soyintech_csv_job_secret.encode()) < 32:
+            raise RuntimeError("Supplier job requires a dedicated secret of at least 32 bytes")
+        if self.soyintech_csv_exchange_enabled:
+            if not self.soyintech_paid_notifications_enabled or len(self.soyintech_csv_signing_secret.encode()) < 32:
+                raise RuntimeError("Supplier CSV exchange requires notifications and a dedicated signing secret")
+            if self.environment != "production" or self.stripe_test_mode:
+                raise RuntimeError("Supplier CSV exchange requires live production")
+        if self.soyintech_csv_inbox_enabled:
+            if not self.soyintech_csv_exchange_enabled:
+                raise RuntimeError("Supplier inbox requires the CSV exchange")
+            if (not self.soyintech_imap_host or not re.fullmatch(r"[A-Za-z0-9.-]+", self.soyintech_imap_host)
+                    or self.soyintech_imap_username.casefold() != "contact@tymotors.fr" or not self.soyintech_imap_password):
+                raise RuntimeError("Supplier inbox requires the professional mailbox configuration")
         project = urlsplit(self.supabase_url)
         if (project.scheme != 'https' or not re.fullmatch(r'[a-z0-9-]+\.supabase\.co', project.hostname or '')
                 or project.username or project.password or project.port not in (None, 443)
@@ -183,5 +203,12 @@ def get_settings() -> Settings:
         cj_api_key=os.getenv("CJ_API_KEY", "").strip(),
         cj_shop_id=os.getenv("CJ_SHOP_ID", "").strip(),
         soyintech_paid_notifications_enabled=os.getenv("SOYINTECH_PAID_NOTIFICATIONS_ENABLED", supplier_notification_default).strip().lower() in {"1", "true", "yes"},
+        soyintech_csv_exchange_enabled=os.getenv("SOYINTECH_CSV_EXCHANGE_ENABLED", "false").strip().lower() in {"1", "true", "yes"},
+        soyintech_csv_signing_secret=os.getenv("SOYINTECH_CSV_SIGNING_SECRET", ""),
+        soyintech_csv_inbox_enabled=os.getenv("SOYINTECH_CSV_INBOX_ENABLED", "false").strip().lower() in {"1", "true", "yes"},
+        soyintech_imap_host=os.getenv("SOYINTECH_IMAP_HOST", "").strip(),
+        soyintech_imap_username=os.getenv("SOYINTECH_IMAP_USERNAME", "").strip(),
+        soyintech_imap_password=os.getenv("SOYINTECH_IMAP_PASSWORD", ""),
+        soyintech_csv_job_secret=os.getenv("SOYINTECH_CSV_JOB_SECRET", ""),
     )
     return settings

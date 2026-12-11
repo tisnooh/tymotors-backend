@@ -1,0 +1,1 @@
+order_reference;supplier_reference;quantity;recipient_name;address_line1;address_line2;postal_code;city;country;phone;order_token;supplier_status;product_price;shipping_price;total_price;currency;carrier;tracking_number;tracking_url;dispatch_date

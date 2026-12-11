@@ -8,10 +8,25 @@ from app.product_image_policy import permitted_image
 
 
 @dataclass(frozen=True)
+class EmailAttachment:
+    name: str
+    content: bytes
+    content_type: str = "text/csv"
+
+    def __post_init__(self):
+        import re
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", self.name)
+                or not isinstance(self.content, bytes) or len(self.content) > 262144
+                or not re.fullmatch(r"[a-z0-9-]+/[a-z0-9.+-]+", self.content_type)):
+            raise ValueError("Invalid attachment")
+
+
+@dataclass(frozen=True)
 class EmailContent:
     subject: str
     html: str
     text: str
+    attachments: tuple[EmailAttachment, ...] = ()
 
 
 def _button(label: str, url: str) -> str:

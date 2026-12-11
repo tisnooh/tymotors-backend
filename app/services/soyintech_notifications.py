@@ -9,7 +9,8 @@ import logging
 from fastapi import HTTPException
 
 from app.soyintech_direct import prepare_direct_draft
-from app.services.email_templates import EmailContent, _layout
+from app.services.email_templates import EmailAttachment, EmailContent, _layout
+from app.services.soyintech_csv import expected_order_token, export_supplier_csv
 
 logger = logging.getLogger("tymotors.soyintech_notifications")
 RECIPIENT = "nicy@soyintech.cn"
@@ -43,6 +44,31 @@ class SoyintechNotifications:
     def __init__(self, settings, db, email_service):
         self.settings, self.db, self.email_service = settings, db, email_service
 
+    @property
+    def recipient(self) -> str:
+        return "caro@soyintech.cn" if self.settings.soyintech_csv_exchange_enabled else RECIPIENT
+
+    def _content(self, preview: dict) -> EmailContent:
+        content = notification_content(preview)
+        if not self.settings.soyintech_csv_exchange_enabled:
+            return content
+        data = export_supplier_csv(preview, self.settings.soyintech_csv_signing_secret)
+        instructions = ("\nPlease complete the attached UTF-8 CSV using accepted, unavailable or shipped; "
+                        "preserve the original columns and order_token. Return the file to contact@tymotors.fr. "
+                        "Prices are full-row amounts with a decimal point and currency USD or EUR; dates YYYY-MM-DD. "
+                        "The file is not a purchase, payment or dispatch authorization.")
+        text = content.text.replace("Hello Nicy,", "Hello Caro,") + instructions
+        html, plain = _layout("Supplier confirmation requested", '<p style="white-space:pre-wrap;color:#d5d8df">' + escape(text) + "</p>", text)
+        return EmailContent(content.subject, html, plain, (EmailAttachment("tymotors-order.csv", data),))
+
+    @staticmethod
+    def _fingerprint(content: EmailContent) -> str:
+        # Preserve the existing fingerprint for historical plain-text notifications.
+        digest = hashlib.sha256(content.text.encode())
+        for attachment in content.attachments:
+            digest.update(b"\0" + attachment.name.encode() + b"\0" + attachment.content)
+        return digest.hexdigest()
+
     async def _load(self, order_id: str):
         orders = await self.db.select("orders", params={"id": f"eq.{order_id}", "limit": 1,
             "select": "id,order_number,updated_at,status,payment_status,is_test,sales_channel,fulfillment_status,requires_compatibility_review,customer_name,customer_phone,shipping_address,stripe_session_id,stripe_payment_intent_id"})
@@ -71,6 +97,8 @@ class SoyintechNotifications:
             blockers.append({"code": "supplier_workflow_not_eligible"})
         if not self.settings.soyintech_paid_notifications_enabled:
             blockers.append({"code": "notifications_disabled"})
+        if self.settings.soyintech_csv_exchange_enabled and len(self.settings.soyintech_csv_signing_secret.encode()) < 32:
+            blockers.append({"code": "csv_signing_not_configured"})
         if self.settings.environment != "production" or self.settings.stripe_test_mode:
             blockers.append({"code": "live_production_required"})
         if (not self.settings.email_enabled or self.settings.email_provider != "brevo"
@@ -94,7 +122,7 @@ class SoyintechNotifications:
         delivery = None
         if log:
             metadata = log.get("metadata") or {}
-            fingerprint = hashlib.sha256(notification_content(preview).text.encode()).hexdigest() if not blockers else None
+            fingerprint = self._fingerprint(self._content(preview)) if not blockers else None
             same_content = fingerprint == metadata.get("content_fingerprint")
             if log.get("status") == "failed" and metadata.get("delivery_uncertain") is True:
                 blockers.append({"code": "delivery_outcome_uncertain"})
@@ -102,13 +130,15 @@ class SoyintechNotifications:
                 blockers.append({"code": "notification_snapshot_changed"})
             can_retry = (not blockers and log.get("status") == "failed" and metadata.get("retryable") is True
                          and metadata.get("delivery_uncertain") is False and same_content
-                         and log.get("recipient") == RECIPIENT and log.get("email_type") == EMAIL_TYPE)
+                         and log.get("recipient") == self.recipient and log.get("email_type") == EMAIL_TYPE)
             delivery = {key: log.get(key) for key in ("id", "status", "created_at", "updated_at", "sent_at")}
             delivery.update(can_retry=can_retry, error_message=("Résultat d’envoi incertain : vérifier auprès du prestataire avant toute relance."
                 if metadata.get("delivery_uncertain") else "Le prestataire a refusé la notification." if log.get("status") == "failed" else None))
         status = (log.get("status") if log else "not_enabled" if not self.settings.soyintech_paid_notifications_enabled
                   else "not_eligible" if blockers else "not_sent")
-        return {"provider": "Soyintech", "recipient": RECIPIENT,
+        return {"provider": "Soyintech", "recipient": self.recipient,
+                "exchange_mode": "csv" if self.settings.soyintech_csv_exchange_enabled else "email",
+                "inbox_enabled": self.settings.soyintech_csv_inbox_enabled,
                 "enabled": self.settings.soyintech_paid_notifications_enabled,
                 "route_validated": not any(b["code"] in {"supplier_dossier_missing", "supplier_snapshot_mismatch", "supplier_not_soyintech",
                     "supplier_reference_not_confirmed", "unsupported_sku", "pilot_fitment_not_confirmed", "destination_not_verified",
@@ -124,11 +154,14 @@ class SoyintechNotifications:
             preview, blockers = await self._load(order_id)
             if blockers:
                 return {"status": "not_eligible", "sent": False}
-            content = notification_content(preview)
-            return await self.email_service.send(recipient=RECIPIENT, email_type=EMAIL_TYPE, content=content,
+            content = self._content(preview)
+            exchange_metadata = ({"exchange_mode": "csv", "order_token_sha256": hashlib.sha256(
+                expected_order_token(preview, self.settings.soyintech_csv_signing_secret).encode()).hexdigest()}
+                if self.settings.soyintech_csv_exchange_enabled else {"exchange_mode": "email"})
+            return await self.email_service.send(recipient=self.recipient, email_type=EMAIL_TYPE, content=content,
                 idempotency_key=f"soyintech:paid:{order_id}", order_id=order_id,
                 metadata={"provider": "Soyintech", "notification_kind": "paid_order_confirmation_request",
-                          "content_fingerprint": hashlib.sha256(content.text.encode()).hexdigest(),
+                          **exchange_metadata, "content_fingerprint": self._fingerprint(content),
                           "retryable": False, "delivery_uncertain": False}, preserve_uncertain_delivery=True)
         except Exception:
             # A supplier email failure must never revert or fail a confirmed payment.
@@ -145,11 +178,11 @@ class SoyintechNotifications:
         if not same_version or not (state.get("delivery") or {}).get("can_retry"):
             raise HTTPException(409, "Cette notification ne peut pas être relancée. Actualisez son état.")
         preview, blockers = await self._load(order_id)
-        content = notification_content(preview)
-        if blockers or hashlib.sha256(content.text.encode()).hexdigest() != (log.get("metadata") or {}).get("content_fingerprint"):
+        content = self._content(preview)
+        if blockers or self._fingerprint(content) != (log.get("metadata") or {}).get("content_fingerprint"):
             raise HTTPException(409, "Le dossier a changé. Vérification manuelle nécessaire.")
         metadata = {**log["metadata"], "retryable": False, "delivery_uncertain": False}
-        result = await self.email_service.retry_failed(log["id"], RECIPIENT, content,
+        result = await self.email_service.retry_failed(log["id"], self.recipient, content,
             expected_updated_at=log["updated_at"], metadata=metadata)
         if result["status"] == "not_retryable":
             raise HTTPException(409, "La notification est déjà prise en charge.")

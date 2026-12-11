@@ -21,6 +21,16 @@ class StrictInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class DirectSupplierRecordInput(StrictInput):
+    order_updated_at: AwareDatetime
+    supplier_updated_at: AwareDatetime
+    supplier_order_reference: str = Field(min_length=1, max_length=120)
+    payment_reference: str = Field(min_length=1, max_length=120)
+    amount_cents: int = Field(gt=0, le=100000000)
+    currency: Literal["EUR", "USD"]
+    confirm_external_payment: Literal[True]
+
+
 class StockInput(StrictInput):
     expected_stock: int = Field(ge=0)
     delta: int = Field(ge=-100000, le=100000)
@@ -306,6 +316,20 @@ def create_admin_router(db, catalog, require_admin, audit, stripe_test_mode: boo
             "p_alibaba_order_id": payload.alibaba_order_id, "p_agent_order_id": payload.agent_order_id,
             "p_agent_provider": payload.agent_provider, "p_agent_connection_status": payload.agent_connection_status,
             "p_notes": payload.notes, "p_expected": payload.expected_updated_at.isoformat(),
+        })
+
+    @router.post("/orders/{order_id}/soyintech-direct/record")
+    async def record_direct_supplier_order(order_id: UUID, payload: DirectSupplierRecordInput, admin=Depends(require_admin)):
+        # Record an already placed/paid external order. This endpoint neither
+        # creates a supplier order externally nor authorizes or issues a debit.
+        return await db.rpc("admin_record_soyintech_direct_order", {
+            "p_actor": admin["id"], "p_order_id": str(order_id),
+            "p_order_version": payload.order_updated_at.isoformat(),
+            "p_supplier_version": payload.supplier_updated_at.isoformat(),
+            "p_supplier_order_reference": payload.supplier_order_reference,
+            "p_payment_reference": payload.payment_reference,
+            "p_amount_cents": payload.amount_cents, "p_currency": payload.currency,
+            "p_confirm_external_payment": payload.confirm_external_payment,
         })
 
     @router.post("/orders/{order_id}/supplier/refresh-links")

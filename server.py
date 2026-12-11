@@ -38,6 +38,7 @@ from app.schemas import (
 )
 from app.services.email_service import EmailService
 from app.services.soyintech_notifications import SoyintechNotifications
+from app.services.soyintech_csv_inbox import SoyintechCsvInbox
 from app.services.email_templates import newsletter_confirmation, order_event, password_recovery, welcome
 from app.services.email_tokens import hash_confirmation_token, new_confirmation_token, verify_token
 from app.store import CatalogStore
@@ -86,13 +87,16 @@ async def lifespan(_: FastAPI):
     if settings.stripe_secret_key:
         stripe_client = StripeClient(settings.stripe_secret_key, http_client=stripe.HTTPXClient())
     reconcile_task = asyncio.create_task(_checkout_reconcile_loop()) if not settings.stripe_test_mode else None
+    inbox_task = asyncio.create_task(_supplier_csv_inbox().poll_loop()) if settings.soyintech_csv_inbox_enabled else None
     try:
         yield
     finally:
-        if reconcile_task:
-            reconcile_task.cancel()
+        for task in (reconcile_task, inbox_task):
+            if not task:
+                continue
+            task.cancel()
             try:
-                await reconcile_task
+                await task
             except asyncio.CancelledError:
                 pass
         await db.close()
@@ -274,7 +278,8 @@ def _address(value: Any) -> dict[str, Any]:
 
 
 async def _send_order_email(kind: str, order_id: str, *, amount_cents: int | None = None,
-                            retry_log_id: str | None = None) -> dict[str, Any] | None:
+                            retry_log_id: str | None = None,
+                            preserve_uncertain_delivery: bool = False) -> dict[str, Any] | None:
     """Best-effort delivery after the database transition has committed."""
     try:
         rows = await db.select("orders", params={"select": "*", "id": f"eq.{order_id}", "limit": 1})
@@ -290,10 +295,52 @@ async def _send_order_email(kind: str, order_id: str, *, amount_cents: int | Non
             return await email_service.retry(retry_log_id, order["customer_email"], content)
         return await email_service.send(recipient=order["customer_email"], email_type=kind, content=content,
                 idempotency_key=f"order:{order_id}:{kind}:{suffix}", user_id=order.get("user_id"), order_id=order_id,
+                preserve_uncertain_delivery=preserve_uncertain_delivery,
                 metadata={"order_number": order.get("order_number"), **({"amount_cents": amount_cents} if amount_cents is not None else {})})
     except Exception:
         logger.error("Order email queue unavailable: %s %s", kind, order_id)
         return None
+
+
+async def _supplier_shipped_email(order_id: str) -> dict[str, Any]:
+    result = await _send_order_email("order_shipped", order_id, preserve_uncertain_delivery=True)
+    if result and result.get("status") == "sent":
+        return result
+    if result and result.get("status") == "duplicate":
+        logs = await db.select("email_logs", params={"select": "status",
+            "idempotency_key": f"eq.order:{order_id}:order_shipped:once", "limit": 1})
+        if logs and logs[0]["status"] == "sent":
+            return result
+    # A queued or failed duplicate is not proof of delivery. Keep the mailbox
+    # cursor for recovery, without blindly resending an uncertain provider call.
+    return {"status": "failed", "sent": False}
+
+
+def _supplier_csv_inbox() -> SoyintechCsvInbox:
+    return SoyintechCsvInbox(settings, db, email_service, on_shipped=_supplier_shipped_email)
+
+
+@api.get("/admin/suppliers/soyintech/automation")
+async def supplier_csv_status(_admin=Depends(require_admin)):
+    return {"exchange_enabled": settings.soyintech_csv_exchange_enabled,
+            "inbox_enabled": settings.soyintech_csv_inbox_enabled,
+            "job_configured": bool(settings.soyintech_csv_job_secret),
+            "supplier_payments_automated": False,
+            "scope": "TY-BMW-F30-F32-MIRROR-CAPS / MR3BF2021"}
+
+
+@api.post("/admin/suppliers/soyintech/poll")
+async def supplier_csv_poll(_admin=Depends(require_admin)):
+    return await _supplier_csv_inbox().poll_once()
+
+
+@api.post("/jobs/soyintech-csv")
+async def supplier_csv_job(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    configured = settings.soyintech_csv_job_secret
+    if (not configured or not credentials or credentials.scheme.lower() != "bearer"
+            or not secrets.compare_digest(credentials.credentials.encode(), configured.encode())):
+        raise HTTPException(401, "Invalid job credentials")
+    return await _supplier_csv_inbox().poll_once()
 
 
 async def _start_newsletter_subscription(payload: NewsletterInput, user: dict[str, Any] | None) -> dict[str, bool]:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -118,6 +119,9 @@ class EmailService:
         message["Reply-To"] = self.settings.email_reply_to
         message.set_content(content.text)
         message.add_alternative(content.html, subtype="html")
+        for attachment in content.attachments:
+            maintype, subtype = attachment.content_type.split("/", 1)
+            message.add_attachment(attachment.content, maintype=maintype, subtype=subtype, filename=attachment.name)
 
         with smtplib.SMTP(self.settings.smtp_host, self.settings.smtp_port, timeout=20) as smtp:
             smtp.ehlo()
@@ -149,6 +153,8 @@ class EmailService:
                 "subject": content.subject,
                 "htmlContent": content.html,
                 "textContent": content.text,
+                **({"attachment": [{"name": item.name, "content": base64.b64encode(item.content).decode("ascii")}
+                                    for item in content.attachments]} if content.attachments else {}),
             },
             timeout=20,
         )
