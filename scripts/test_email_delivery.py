@@ -17,7 +17,7 @@ def main():
     except (RuntimeError, ValueError) as error:
         print('BLOQUÉ : configuration incomplète ou invalide : '+str(error))
         return 2
-    html, text = _layout('Vérification email TYMotors', ['Test technique de livraison. Aucun achat ni inscription.'])
+    html, text = _layout('Vérification email TYMotors', '<p>Test technique de livraison. Aucun achat ni inscription.</p>', 'Test technique de livraison. Aucun achat ni inscription.')
     service = EmailService(config, None)
     try:
         message_id = service.transport(config.email_from_address, EmailContent('TYMotors — test de livraison', html, text))

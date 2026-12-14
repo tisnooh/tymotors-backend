@@ -193,5 +193,9 @@ class SupabaseRest:
             json={"type": "signup", "email": email},
             headers={"apikey": self.publishable_key, "Content-Type": "application/json"},
         )
-        if response.status_code >= 500:
-            raise SupabaseError(response.status_code, self._detail(response))
+        if response.status_code == 429:
+            raise SupabaseError(429, "Confirmation rate limit")
+        if response.status_code >= 400:
+            # Do not report accepted after a provider rejection or expose its
+            # response body (which can include authentication/account details).
+            raise SupabaseError(503, "Confirmation provider rejected request")
