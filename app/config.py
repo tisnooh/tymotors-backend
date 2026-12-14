@@ -67,6 +67,10 @@ class Settings:
     soyintech_imap_username: str = ""
     soyintech_imap_password: str = ""
     soyintech_csv_job_secret: str = ""
+    email_outbox_enabled: bool = False
+    email_test_mode: bool = True
+    email_test_recipients: tuple[str, ...] = ()
+    email_jobs_secret: str = ""
 
     @property
     def stripe_test_mode(self) -> bool:
@@ -78,6 +82,8 @@ class Settings:
         return self.stripe_test_mode and self.test_catalog_enabled and self.public_test_checkout_enabled
 
     def validate(self) -> None:
+        if self.email_jobs_secret and len(self.email_jobs_secret.encode()) < 32:
+            raise RuntimeError("Email jobs require a dedicated secret of at least 32 bytes")
         if self.soyintech_csv_job_secret and len(self.soyintech_csv_job_secret.encode()) < 32:
             raise RuntimeError("Supplier job requires a dedicated secret of at least 32 bytes")
         if self.soyintech_csv_exchange_enabled:
@@ -210,5 +216,9 @@ def get_settings() -> Settings:
         soyintech_imap_username=os.getenv("SOYINTECH_IMAP_USERNAME", "").strip(),
         soyintech_imap_password=os.getenv("SOYINTECH_IMAP_PASSWORD", ""),
         soyintech_csv_job_secret=os.getenv("SOYINTECH_CSV_JOB_SECRET", ""),
+        email_outbox_enabled=os.getenv("EMAIL_OUTBOX_ENABLED", "false").strip().lower() in {"1", "true", "yes"},
+        email_test_mode=os.getenv("EMAIL_TEST_MODE", "true").strip().lower() in {"1", "true", "yes"},
+        email_test_recipients=tuple(_csv("EMAIL_TEST_RECIPIENTS")),
+        email_jobs_secret=os.getenv("EMAIL_JOBS_SECRET", ""),
     )
     return settings

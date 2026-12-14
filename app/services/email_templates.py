@@ -108,6 +108,13 @@ def newsletter_confirmation(confirm_url: str) -> EmailContent:
     return EmailContent("Confirmez votre inscription à TYMotors", html, text)
 
 
+def account_confirmation(confirm_url: str) -> EmailContent:
+    body = ('<p style="color:#d5d8df;font:16px/1.7 Arial,sans-serif">Confirmez votre adresse email pour finaliser votre compte TYMotors.</p>'
+            + _button("CONFIRMER MON COMPTE", confirm_url))
+    html, text = _layout("Confirmez votre adresse email", body, "Confirmer mon compte TYMotors : " + confirm_url)
+    return EmailContent("TYMotors — confirmez votre compte", html, text)
+
+
 def _money(cents: int, currency: str) -> str:
     sign = "-" if cents < 0 else ""
     euros, remainder = divmod(abs(cents), 100)
@@ -193,3 +200,93 @@ def order_event(kind: str, order: dict[str, Any], items: list[dict[str, Any]], o
     body = f'<p style="color:#d5d8df;font:16px/1.7 Arial,sans-serif">Commande #{escape(number)}</p><p style="color:#d5d8df;font:16px/1.7 Arial,sans-serif">{escape(intro)}</p>{details}{summary_html}<p style="margin:28px 0 0">{_button(action_label, action_url)}</p>'
     html, text = _layout(title, body, f"Commande #{number}\n{intro}{details_text}\n\n{summary_text}\n\n{action_label} : {action_url}")
     return EmailContent(subject, html, text)
+
+
+def _safe_action_url(value: str) -> str:
+    parsed = urlparse(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+            or any(ord(char) < 32 for char in value)):
+        raise ValueError("An HTTPS action URL without credentials is required")
+    return value
+
+
+def _paragraphs(value: str) -> str:
+    return "".join('<p style="color:#d5d8df;font:16px/1.7 Arial,sans-serif;white-space:pre-wrap">'
+                   + escape(paragraph) + "</p>" for paragraph in value.split("\n\n") if paragraph)
+
+
+def support_receipt(reference: str, subject: str, support_url: str) -> EmailContent:
+    url = _safe_action_url(support_url)
+    text = (f"Nous avons bien reçu votre demande {reference}.\nObjet : {subject}\n"
+            "Notre équipe vous répondra par email.\n\nRetrouver le service clients : " + url)
+    body = _paragraphs(text.split("\n\nRetrouver", 1)[0]) + _button("SERVICE CLIENTS", url)
+    html, plain = _layout("Votre demande a bien été reçue", body, text)
+    return EmailContent(f"TYMotors — demande {reference} reçue", html, plain)
+
+
+def support_operator_notification(reference: str, name: str, customer_email: str,
+                                  subject: str, message: str, admin_url: str) -> EmailContent:
+    url = _safe_action_url(admin_url)
+    text = (f"Demande {reference}\nDe : {name} <{customer_email}>\nObjet : {subject}\n\n"
+            f"{message}\n\nOuvrir la demande : {url}")
+    body = _paragraphs(text.rsplit("\n\nOuvrir", 1)[0]) + _button("OUVRIR LA DEMANDE", url)
+    html, plain = _layout("Nouvelle demande au service clients", body, text)
+    return EmailContent(f"TYMotors SAV — {reference}", html, plain)
+
+
+def support_reply(reference: str, subject: str, message: str, support_url: str) -> EmailContent:
+    url = _safe_action_url(support_url)
+    text = f"Réponse à votre demande {reference}\nObjet : {subject}\n\n{message}\n\nService clients : {url}"
+    body = _paragraphs(text.rsplit("\n\nService", 1)[0]) + _button("SERVICE CLIENTS", url)
+    html, plain = _layout("Une réponse à votre demande", body, text)
+    return EmailContent(f"TYMotors — réponse à votre demande {reference}", html, plain)
+
+
+def _marketing_footer(unsubscribe_url: str) -> str:
+    url = _safe_action_url(unsubscribe_url)
+    return ('<br>Vous recevez cet email après confirmation de votre inscription.'
+            f'<br><a href="{escape(url, quote=True)}" style="color:#C7CDD6;text-decoration:underline">'
+            "Me désinscrire des emails marketing</a>")
+
+
+def newsletter_message(subject: str, content: str, unsubscribe_url: str,
+                       *, preview_text: str = "", is_test: bool = False) -> EmailContent:
+    footer = _marketing_footer(unsubscribe_url)
+    preview = f'<div style="display:none;max-height:0;overflow:hidden">{escape(preview_text)}</div>' if preview_text else ""
+    notice = "[TEST] " if is_test else ""
+    html, text = _layout(subject, preview + _paragraphs(content),
+                         content + "\n\nMe désinscrire : " + unsubscribe_url, footer_html=footer)
+    return EmailContent(notice + subject, html, text)
+
+
+def abandoned_cart_message(items: list[dict[str, Any]], cart_url: str,
+                            unsubscribe_url: str, *, is_test: bool = False) -> EmailContent:
+    url = _safe_action_url(cart_url)
+    lines = [f"- {item.get('product_name') or 'Article'} × {int(item['quantity'])}" for item in items]
+    text = ("Vous avez laissé des articles dans votre panier.\n\n" + "\n".join(lines)
+            + "\n\nPrix et disponibilités seront vérifiés lors de votre retour."
+            + "\n\nRetrouver mon panier : " + url + "\n\nMe désinscrire : " + unsubscribe_url)
+    body = _paragraphs("Vous avez laissé des articles dans votre panier.\n\n" + "\n".join(lines))
+    body += '<p style="color:#8e94a3;font:13px/1.6 Arial,sans-serif">Prix et disponibilités seront vérifiés lors de votre retour.</p>'
+    body += _button("RETROUVER MON PANIER", url)
+    html, plain = _layout("Votre sélection vous attend", body, text,
+                          footer_html=_marketing_footer(unsubscribe_url))
+    return EmailContent(("[TEST] " if is_test else "") + "TYMotors — votre panier", html, plain)
+
+
+def invoice_available(invoice_number: str, document_url: str, *,
+                      legal_verified: bool = False, issued: bool = False,
+                      is_test: bool = False) -> EmailContent:
+    """Link an already issued document; never invent an invoice or legal identity."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,79}", invoice_number):
+        raise ValueError("A valid issued invoice number is required")
+    url = _safe_action_url(document_url)
+    if not is_test and not (legal_verified and issued):
+        raise ValueError("A legally verified, already issued invoice is required")
+    title = "SPECIMEN — document de test" if is_test else "Votre facture est disponible"
+    intro = ("Ce document de test est sans valeur fiscale et ne constitue pas une facture."
+             if is_test else f"Votre facture n° {invoice_number} est disponible.")
+    body = _paragraphs(intro) + _button("CONSULTER LE DOCUMENT", url)
+    html, text = _layout(title, body, intro + "\n\nConsulter le document : " + url)
+    return EmailContent(("[TEST] SPECIMEN" if is_test else "TYMotors — facture") + f" {invoice_number}", html, text)

@@ -37,6 +37,9 @@ from app.schemas import (
     VehicleSelection, WelcomeEmailInput, WishlistInput, WithdrawalInput, LoginInput, WithdrawalStatusInput,
 )
 from app.services.email_service import EmailService
+from app.services.order_email_outbox import OrderEmailOutbox
+from app.email_operations import create_email_operations_router
+from app.services.support_emails import notify_support
 from app.services.soyintech_notifications import SoyintechNotifications
 from app.services.soyintech_csv_inbox import SoyintechCsvInbox
 from app.services.email_templates import newsletter_confirmation, order_event, password_recovery, welcome
@@ -88,10 +91,12 @@ async def lifespan(_: FastAPI):
         stripe_client = StripeClient(settings.stripe_secret_key, http_client=stripe.HTTPXClient())
     reconcile_task = asyncio.create_task(_checkout_reconcile_loop()) if not settings.stripe_test_mode else None
     inbox_task = asyncio.create_task(_supplier_csv_inbox().poll_loop()) if settings.soyintech_csv_inbox_enabled else None
+    email_task = (asyncio.create_task(OrderEmailOutbox(settings, db, _send_order_email).poll_loop())
+                  if settings.email_outbox_enabled else None)
     try:
         yield
     finally:
-        for task in (reconcile_task, inbox_task):
+        for task in (reconcile_task, inbox_task, email_task):
             if not task:
                 continue
             task.cancel()
@@ -279,13 +284,21 @@ def _address(value: Any) -> dict[str, Any]:
 
 async def _send_order_email(kind: str, order_id: str, *, amount_cents: int | None = None,
                             retry_log_id: str | None = None,
-                            preserve_uncertain_delivery: bool = False) -> dict[str, Any] | None:
+                            expected_recipient: str | None = None,
+                            expected_is_test: bool | None = None,
+                            preserve_uncertain_delivery: bool = True) -> dict[str, Any] | None:
     """Best-effort delivery after the database transition has committed."""
     try:
         rows = await db.select("orders", params={"select": "*", "id": f"eq.{order_id}", "limit": 1})
         if not rows or not rows[0].get("customer_email"):
             return
         order = rows[0]
+        if expected_recipient is not None and (
+            email_service.normalize_email(order["customer_email"]) != expected_recipient
+            or bool(order.get("is_test")) != expected_is_test
+            or order.get("sales_channel") == "diagnostic"
+        ):
+            return {"status": "not_retryable", "sent": False}
         items = await db.select("order_items", params={"select": "*", "order_id": f"eq.{order_id}", "order": "created_at.asc"})
         order_url = (f"{settings.frontend_url}/account/orders/{order_id}" if order.get("user_id")
                      else f"{settings.frontend_url}/support/track?order={quote(str(order.get('order_number') or ''), safe='')}")
@@ -714,7 +727,12 @@ async def send_welcome(payload: WelcomeEmailInput, user: dict[str, Any] = Depend
 async def contact(payload: ContactInput, request: Request, user: dict[str, Any] | None = Depends(optional_user)):
     if payload.website: return {"received": True}
     _rate_limit(contact_attempts, _client_key(request), 5, 3600)
-    await db.insert("contact_messages", {**payload.model_dump(exclude={"website"}), "email": str(payload.email), "user_id": user["id"] if user else None})
+    saved = await db.insert("contact_messages", {**payload.model_dump(exclude={"website"}), "email": str(payload.email), "user_id": user["id"] if user else None})
+    if saved:
+        try:
+            await notify_support(settings, db, email_service, saved[0]["id"])
+        except Exception:
+            logger.error("Support request saved; email delivery pending")
     return {"received": True}
 
 
@@ -890,22 +908,22 @@ async def retry_email(log_id: str, admin: dict[str, Any] = Depends(require_admin
     rows = await db.select("email_logs", params={"select": "*", "id": f"eq.{log_id}", "limit": 1})
     allowed = {"order_confirmation", "payment_confirmed", "order_processing", "order_shipped",
                "order_delivered", "order_cancelled", "refund_confirmed", "withdrawal_received"}
-    if not rows or rows[0].get("status") not in {"failed", "queued"} or rows[0].get("email_type") not in allowed or not rows[0].get("order_id"):
+    if not rows or rows[0].get("status") != "failed" or rows[0].get("email_type") not in allowed or not rows[0].get("order_id"):
         raise HTTPException(409, "Email is not retryable")
-    if rows[0]["status"] == "queued":
-        created = datetime.fromisoformat(rows[0]["created_at"].replace("Z", "+00:00"))
-        if created > datetime.now(timezone.utc) - timedelta(minutes=5):
-            raise HTTPException(409, "Email delivery is still in progress")
+    if (rows[0].get("metadata") or {}).get("delivery_uncertain") is not False:
+        raise HTTPException(409, "Verify provider delivery before retrying this email")
     amount = (rows[0].get("metadata") or {}).get("amount_cents")
     if rows[0]['email_type'] == 'withdrawal_received':
         from html import escape
         receipt = (rows[0].get('metadata') or {}).get('receipt_text')
         if not isinstance(receipt, str) or not receipt:
             raise HTTPException(409, 'Withdrawal receipt is unavailable')
-        html, text = _layout('Demande de rétractation reçue', [escape(receipt).replace('\n','<br>')])
+        html, text = _layout('Demande de rétractation reçue', '<p>'+escape(receipt).replace('\n','<br>')+'</p>', receipt)
         result = await email_service.retry(log_id, rows[0]['recipient'], EmailContent('TYMotors — demande de rétractation reçue', html, text))
     else:
         result = await _send_order_email(rows[0]["email_type"], rows[0]["order_id"], amount_cents=amount, retry_log_id=log_id)
+    if not result or result.get("status") == "not_retryable":
+        raise HTTPException(409, "Email was already claimed or needs provider reconciliation")
     await _audit(admin, "email.retry", log_id, {"order_id": rows[0]["order_id"], "email_type": rows[0]["email_type"]})
     return {"accepted": bool(result), "delivery": result["status"] if result else "failed"}
 
@@ -1378,6 +1396,7 @@ api.include_router(create_admin_router(
     _audit,
     stripe_test_mode=settings.stripe_test_mode,
 ))
+api.include_router(create_email_operations_router(lambda: settings, db, email_service, require_admin))
 app.include_router(api)
 
 
