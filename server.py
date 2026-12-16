@@ -70,6 +70,31 @@ login_attempts: dict[str, list[float]] = {}
 email_service = EmailService(settings, db)
 
 
+def _ordersync_test_settings():
+    if os.getenv('ORDERSYNC_ENABLED', '').lower() != 'true':
+        return None
+    if settings.environment != 'test' or not settings.stripe_test_mode:
+        return None
+    values = tuple(os.getenv(name, '').strip() for name in (
+        'ORDERSYNC_URL', 'ORDERSYNC_STORE_KEY', 'ORDERSYNC_WEBHOOK_SECRET',
+    ))
+    if not all(values):
+        raise RuntimeError('OrderSync staging configuration is incomplete')
+    return values
+
+
+async def _ordersync_test_loop(config):
+    from ordersync_adapter.adapter import OrderSyncTransport, drain_once
+
+    transport = OrderSyncTransport(*config, environment='test')
+    while True:
+        try:
+            await drain_once(db, transport)
+        except Exception:
+            logger.warning('OrderSync test outbox poll failed; pending events remain queued')
+        await asyncio.sleep(30)
+
+
 def _configure_cloudinary() -> None:
     if settings.cloudinary_url:
         cloudinary.config(cloudinary_url=settings.cloudinary_url, secure=True)
@@ -88,10 +113,11 @@ async def lifespan(_: FastAPI):
         stripe_client = StripeClient(settings.stripe_secret_key, http_client=stripe.HTTPXClient())
     reconcile_task = asyncio.create_task(_checkout_reconcile_loop()) if not settings.stripe_test_mode else None
     inbox_task = asyncio.create_task(_supplier_csv_inbox().poll_loop()) if settings.soyintech_csv_inbox_enabled else None
+    ordersync_task = asyncio.create_task(_ordersync_test_loop(ordersync_config)) if ordersync_config else None
     try:
         yield
     finally:
-        for task in (reconcile_task, inbox_task):
+        for task in (reconcile_task, inbox_task, ordersync_task):
             if not task:
                 continue
             task.cancel()
@@ -1378,6 +1404,11 @@ api.include_router(create_admin_router(
     _audit,
     stripe_test_mode=settings.stripe_test_mode,
 ))
+ordersync_config = _ordersync_test_settings()
+if ordersync_config:
+    from ordersync_adapter.callback import install_callback
+
+    install_callback(api, db, webhook_secret=ordersync_config[2], environment='test')
 app.include_router(api)
 
 
