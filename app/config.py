@@ -7,6 +7,8 @@ import re
 from urllib.parse import urlsplit
 from pydantic import EmailStr, TypeAdapter
 
+PRODUCTION_SUPABASE_HOST = "dzdcaloewimekvddvdlo.supabase.co"
+
 
 def _csv(name: str, default: str = "") -> list[str]:
     return [value.strip() for value in os.getenv(name, default).split(",") if value.strip()]
@@ -102,6 +104,10 @@ class Settings:
                 or project.username or project.password or project.port not in (None, 443)
                 or project.path not in ('', '/') or project.query or project.fragment):
             raise RuntimeError("SUPABASE_URL must be a hosted Supabase project URL")
+        if project.hostname == PRODUCTION_SUPABASE_HOST and (
+            self.environment != "production" or self.stripe_test_mode
+        ):
+            raise RuntimeError("The production database cannot be used for test or staging")
         if not self.supabase_publishable_key:
             raise RuntimeError("SUPABASE_PUBLISHABLE_KEY is required")
         if not self.supabase_service_role_key:

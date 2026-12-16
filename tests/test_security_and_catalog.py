@@ -1,10 +1,11 @@
 from pathlib import Path
+from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
 
 from app.compatibility import check_compatibility
-from app.config import Settings, get_settings
+from app.config import PRODUCTION_SUPABASE_HOST, Settings, get_settings
 from app.schemas import CartItemInput, ProductInput, VehicleSelection
 from app.supabase_rest import SupabaseRest
 from scripts.import_legacy_catalog import contains_replacement_character
@@ -94,6 +95,21 @@ def test_settings_prefers_modern_supabase_secret_key(monkeypatch):
         assert get_settings().supabase_service_role_key == "sb_secret_modern"
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(("environment", "stripe_mode"), [("test", "test"), ("production", "test"), ("test", "live")])
+def test_test_service_cannot_use_production_database(environment, stripe_mode):
+    settings = replace(
+        get_settings(),
+        environment=environment,
+        stripe_mode=stripe_mode,
+        supabase_url=f"https://{PRODUCTION_SUPABASE_HOST}",
+        email_enabled=False,
+        soyintech_csv_exchange_enabled=False,
+        soyintech_csv_inbox_enabled=False,
+    )
+    with pytest.raises(RuntimeError, match="production database cannot be used"):
+        settings.validate()
 
 
 def test_modern_supabase_secret_is_not_sent_as_bearer_token():
